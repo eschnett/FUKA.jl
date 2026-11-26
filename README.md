@@ -32,11 +32,39 @@ other things, it opens its binary data files in text mode.)
 
 EOS tables which are given in the `.info` file without a directory are looked
 up in `$HOME_KADATH/eos`. If the environment variable `HOME_KADATH` is not set,
-then they are looked up in the EOS tables that come with FUKA.
+then they are looked up in a copy of the EOS tables that come with FUKA.
 
-The `FUKA_jll` package also provides FUKA's solvers and readers as
-executables, e.g. `fuka_bns_solve` and `fuka_bns_reader`. These are MPI
-programs. Run them with `HOME_KADATH` set to a writable directory, and
-with `LBT_DEFAULT_LIBS` pointing to a BLAS library, e.g. that of
-`OpenBLAS32_jll`. (This is very Julia-specific, we should probably wrap
-these binaries in this package instead.)
+## FUKA's programs
+
+FUKA.jl also provides FUKA's solvers and readers, e.g. `fuka_bns_solve` and
+`fuka_bns_reader`, as apps. With Julia 1.12 or later, install them with
+
+```julia-repl
+pkg> app add FUKA
+```
+
+This puts them into `~/.julia/bin`, which needs to be on your `PATH`. Then,
+e.g.
+
+```sh
+fuka_bh_solve                     # writes a default configuration, initial_bh.info
+fuka_bh_solve initial_bh.info     # solves it
+fuka_bh_reader BH_TOTAL_BC.0.5.0.0.09.info
+```
+
+From Julia, `FUKA.run_program("fuka_bh_solve", ["initial_bh.info"])` does
+the same. `FUKA.PROGRAMS` lists all programs.
+
+FUKA keeps solutions of isolated compact objects, which it uses to set up
+binaries, in `$HOME_KADATH/COs`. If `HOME_KADATH` is not set, this is in a
+scratch directory, `FUKA.home_kadath()`. The programs use OpenBLAS unless
+`LBT_DEFAULT_LIBS` names another BLAS library.
+
+The programs are MPI programs. To run one in parallel, start it with the
+`mpiexec` of the MPI implementation that `FUKA_jll` uses, e.g. with MPI.jl's
+[`mpiexecjl`](https://juliaparallel.org/MPI.jl/stable/usage/#Julia-wrapper-for-mpiexec)
+and an environment that contains MPI.jl:
+
+```sh
+mpiexecjl --project=path/to/environment -n 16 fuka_bh_solve initial_bh.info
+```

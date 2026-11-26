@@ -1,6 +1,7 @@
 using Downloads
 using FUKA
 using SHA
+using TOML
 using Test
 
 # Example solutions that come with FUKA v2.3 (codes/PythonTools/Example_id)
@@ -124,6 +125,22 @@ end
         check_common(sol, BHNS)
         @test count(>(0), sol.rho) > 0
         @test sol.rho[1] == sol.rho[end] == 0
+    end
+
+    @testset "programs" begin
+        apps = TOML.parsefile(joinpath(pkgdir(FUKA), "Project.toml"))["apps"]
+        @test Set(keys(apps)) == Set(FUKA.PROGRAMS)
+        @test all(apps[p]["submodule"] == p for p in FUKA.PROGRAMS)
+        @test isdir(joinpath(FUKA.home_kadath(), "eos"))
+        mktempdir() do dir
+            cd(dir) do
+                # Without arguments, a solver writes its default configuration
+                @test FUKA.run_program("fuka_bh_solve", String[]) == 0
+                @test isfile("initial_bh.info")
+                @test FUKA.run_program("fuka_bh_reader", [example("converged_BH_TOTAL_BC.0.5.0.0.09")]) == 0
+            end
+        end
+        @test_throws ArgumentError FUKA.run_program("ls", String[])
     end
 
     @testset "errors" begin
