@@ -27,6 +27,9 @@ returns a `NamedTuple` of arrays, one per field (`fields(type)`): lapse,
 shift, 3-metric and extrinsic curvature, and for neutron stars also density,
 specific internal energy, pressure and 3-velocity. Units are G = c = M☉ = 1.
 
+FUKA.jl works on Linux and macOS. FUKA does not support Windows: among
+other things, it opens its binary data files in text mode.
+
 EOS tables named in the `.info` file without a directory are looked up in
 `$HOME_KADATH/eos`; if `HOME_KADATH` is not set, in the tables that come
 with FUKA.

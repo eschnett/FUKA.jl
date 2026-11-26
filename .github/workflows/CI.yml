@@ -22,9 +22,7 @@ jobs:
           - arch: "x64"
             os: "ubuntu-24.04"
             version: "1"
-          - arch: "x64"
-            os: "windows-2025"
-            version: "1"
+          # FUKA does not support Windows: it opens its binary files in text mode
           - arch: "x64"
             os: "ubuntu-24.04"
             version: "1.10"
