@@ -88,6 +88,8 @@ function read_solution(type::IDType, info_file::AbstractString,
     out = Matrix{Float64}(undef, npoints, length(names))
     err = zeros(UInt8, 1024)
     xs, ys, zs = (Vector{Float64}(vec(a)) for a in (x, y, z))
+    # FUKA splits paths only at '/'; Windows accepts that separator too
+    Sys.iswindows() && (info_file = replace(info_file, '\\' => '/'))
     home_kadath = get(ENV, "HOME_KADATH", joinpath(FUKA_jll.artifact_dir, "share", "fuka"))
     rc = withenv("HOME_KADATH" => home_kadath) do
         @ccall libfuka.fuka_export(type::Cint, info_file::Cstring, npoints::Int64,
