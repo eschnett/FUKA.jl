@@ -127,6 +127,82 @@ end
         @test sol.rho[1] == sol.rho[end] == 0
     end
 
+    @testset "read_info" begin
+        # Every example, and what FUKA reads from it
+        blocks = Dict(BH => (:bh,), NS => (:ns,), BBH => (:bh1, :bh2), BNS => (:ns1, :ns2), BHNS => (:ns1, :bh2))
+        for (type, stem) in [(BH, "converged_BH_TOTAL_BC.0.5.0.0.09"),
+                             (BBH, "converged_BBH_TOTAL_BC.10.0.0.1.q1.0.0.09"),
+                             (NS, "converged_NS_TOTAL_BC.togashi.2.23.-0.4.0.11"),
+                             (NS, "NS_TOTAL_BC.gam2.1.4.0.6.0.09"),
+                             (BNS, "BNS_TOTAL.togashi.30.6.0.0.2.8.q1.0.0.09"),
+                             (BHNS, "converged_BHNS_ECC_RED.togashi.35.0.6.0.52.3.6.q0.487603.0.1.11")]
+            info = read_info(example(stem))
+            single = type in (BH, NS)
+            @test keys(info) == (single ? blocks[type][1] : :binary, :fields, :stages, :sequence_controls,
+                                 :sequence_settings)
+            objects = single ? info : info.binary
+            @test Set(keys(objects)) ⊇ Set(blocks[type])
+            @test all(isfile(FUKA.eos_path(objects[b].eosfile)) for b in blocks[type] if startswith(string(b), "ns"))
+            @test info.fields.lapse === true
+            @test info.sequence_settings.solver_max_iterations isa Float64
+        end
+
+        info = read_info(example("BNS_TOTAL.togashi.30.6.0.0.2.8.q1.0.0.09"))
+        @test info.binary.distance === 30.6
+        @test info.binary.global_omega === 0.0087828146808572524
+        @test abs(info.binary.com) < 1e-10 && abs(info.binary.comy) < 1e-10
+        @test info.binary.ns1.madm === info.binary.ns2.madm === 1.4
+        @test info.binary.ns1.mb ≈ 1.5535246159351981
+        @test info.binary.ns1.eosfile == "togashi.lorene"
+        @test info.binary.ns1.eostype == "Cold_Table"
+        @test info.sequence_controls.old_initial_data === false    # patched above
+        @test open(read_info, example("BNS_TOTAL.togashi.30.6.0.0.2.8.q1.0.0.09")) == info
+
+        @test FUKA.eos_path("togashi.lorene") == joinpath(FUKA.home_kadath(), "eos", "togashi.lorene")
+        @test FUKA.eos_path("/path/to/eos.lorene") == "/path/to/eos.lorene"
+        @test FUKA.eos_path("eos/sly4.polytrope") == "eos/sly4.polytrope"
+
+        # The INFO format as Boost reads it
+        parsestr(str) = read_info(IOBuffer(str))
+        @test parsestr("") == NamedTuple()
+        @test parsestr("""
+                    ; a comment
+                    a 1 ; another comment
+                    "b c" "d \\"e\\";f"
+                    g "h" \\
+                      "i"
+                    j { k -2.5e-3 ; inside
+                        l off }
+                    m
+                    {
+                        n
+                        {
+                        }
+                    }
+                    o
+                    "" ""
+                    p\\tq inf
+                    """) ==
+              (; a=1.0, var"b c"="d \"e\";f", g="hi", j=(k=-2.5e-3, l=false), m=(n=NamedTuple(),), o="",
+               var""="", Symbol("p\tq") => Inf)
+
+        perr(str) = (try parsestr(str) catch e; e isa FUKAError ? e.msg : rethrow() end)
+        @test perr("a {\n") == "input:1: unmatched {"
+        @test perr("a 1\n}") == "input:2: unmatched }"
+        @test perr("{") == "input:1: unexpected {"
+        @test perr("a 1\nb 2\na 3") == "input:3: key a appears twice in a block"
+        @test perr("a 1 {\n b 2\n}") == "input:1: a key with both a value and a block is not supported"
+        @test perr("#include \"other.info\"") == "input:1: #include is not supported"
+        @test perr("#define") == "input:1: unknown directive #define"
+        @test perr("a \"b") == "input:1: unexpected end of line in a quoted string"
+        @test perr("a \"b\" \\\nc") == "input:2: expected \" after \\ in the previous line"
+        @test perr("a \\x") == "input:1: unknown escape sequence \\x"
+        bad = joinpath(datadir, "bad.info")
+        write(bad, "a 1\n{\n")
+        @test_throws FUKAError("$bad:2: unmatched {") read_info(bad)
+        @test_throws SystemError read_info(joinpath(datadir, "nonexistent.info"))
+    end
+
     @testset "programs" begin
         apps = TOML.parsefile(joinpath(pkgdir(FUKA), "Project.toml"))["apps"]
         @test Set(keys(apps)) == Set(FUKA.PROGRAMS)

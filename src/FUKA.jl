@@ -6,7 +6,7 @@ Read initial data computed by [FUKA](https://bitbucket.org/fukaws/fuka)
 points. This calls the exporters that the Einstein Toolkit thorn
 KadathImporter uses, through the C interface `libfuka` in `FUKA_jll`.
 
-See [`read_solution`](@ref). FUKA's solvers and readers can be installed as
+See [`read_solution`](@ref) and [`read_info`](@ref). FUKA's solvers and readers can be installed as
 apps, e.g. `fuka_bns_solve`, or run with [`FUKA.run_program`](@ref).
 """
 module FUKA
@@ -16,7 +16,7 @@ using OpenBLAS32_jll: OpenBLAS32_jll
 using Scratch: @get_scratch!
 
 export IDType, BH, BBH, NS, BNS, BHNS
-export FUKAError, fields, read_solution
+export FUKAError, fields, read_info, read_solution
 
 """
     IDType
@@ -47,7 +47,8 @@ fields(type::IDType) = type in (BH, BBH) ? VACUUM_FIELDS : (VACUUM_FIELDS..., MA
 """
     FUKAError(msg)
 
-An error reported by FUKA's C interface.
+An error reported by FUKA's C interface, or found while reading a `.info`
+file with [`read_info`](@ref).
 """
 struct FUKAError <: Exception
     msg::String
@@ -125,6 +126,197 @@ function read_solution(type::IDType, info_file::AbstractString,
     end
     rc == 0 || throw(FUKAError(GC.@preserve err unsafe_string(pointer(err))))
     return NamedTuple{names}(ntuple(f -> reshape(out[:, f], size(x)), length(names)))
+end
+
+"""
+    read_info(info_file::AbstractString) -> NamedTuple
+    read_info(io::IO) -> NamedTuple
+
+Read the `.info` file of a FUKA solution (or a FUKA configuration file),
+and return its contents as a `NamedTuple`, nested as the file is. For
+example, for a binary neutron star
+
+```julia
+info = read_info("BNS_TOTAL.togashi.30.6.0.0.2.8.q1.0.0.09.info")
+info.binary.distance        # 30.6
+info.binary.ns1.madm        # 1.4
+info.binary.ns1.eosfile     # "togashi.lorene"
+info.fields.lapse           # true
+```
+
+Numbers become `Float64` (also e.g. `res`, as FUKA stores them), `on`
+and `off` become `true` and `false`, and other values stay `String`s. A
+block, even an empty one, becomes a `NamedTuple`.
+
+The blocks depend on the type of solution: e.g. `binary` contains `ns1`
+and `ns2` for `BNS`, `bh1` and `bh2` for `BBH`, and `ns1` and `bh2` for
+`BHNS`; a single object is in `ns` or `bh`. The masses `madm`, `mch` etc.
+of the objects in a binary are those of the objects in isolation.
+
+A bare EOS file name (`eosfile`) refers to the directory `eos` in
+[`FUKA.home_kadath()`](@ref FUKA.home_kadath); see
+[`FUKA.eos_path`](@ref).
+
+The file is a Boost property tree in the INFO format, which is read as
+Boost does, except that `#include` is not supported, and that a key
+cannot appear twice in a block nor have both a value and a block. Errors
+are reported as [`FUKAError`](@ref)s.
+"""
+read_info(info_file::AbstractString) = open(io -> parse_info(io, info_file), info_file)
+read_info(io::IO) = parse_info(io, "input")
+
+"""
+    FUKA.eos_path(eosfile::AbstractString)
+
+The path of the EOS table `eosfile` (e.g. `read_info(file).ns.eosfile`) as
+FUKA finds it: a bare file name refers to the directory `eos` in
+[`FUKA.home_kadath()`](@ref FUKA.home_kadath), other paths are returned
+unchanged.
+"""
+eos_path(eosfile::AbstractString) = isempty(dirname(eosfile)) ? joinpath(home_kadath(), "eos", eosfile) : eosfile
+
+# A node of a Boost property tree as read from an INFO file
+mutable struct InfoNode
+    const line::Int                                 # where the key is, for error messages
+    data::String
+    const children::Vector{Pair{String,InfoNode}}
+    block::Bool                                     # whether there is a (possibly empty) block
+end
+InfoNode(line) = InfoNode(line, "", Pair{String,InfoNode}[], false)
+
+# The parser follows Boost's (boost/property_tree/detail/info_parser_read.hpp)
+# and works on one line at a time, as a vector of characters. A line ends at
+# a `;`, which starts a comment, except in a quoted string.
+isinfospace(c::Char) = isascii(c) && isspace(c)
+skip_space(cs, i) = (while i <= length(cs) && isinfospace(cs[i]); i += 1; end; i)
+at_end(cs, i) = i > length(cs) || cs[i] == ';'
+
+const INFO_ESCAPES = Dict('0' => '\0', 'a' => '\a', 'b' => '\b', 'f' => '\f', 'n' => '\n', 'r' => '\r',
+                          't' => '\t', 'v' => '\v', '"' => '"', '\'' => '\'', '\\' => '\\')
+
+function expand_escapes(cs, perr)
+    buf = IOBuffer()
+    i = 1
+    while i <= length(cs)
+        if cs[i] == '\\'
+            i += 1
+            i <= length(cs) || perr("character expected after backslash")
+            haskey(INFO_ESCAPES, cs[i]) || perr("unknown escape sequence \\$(cs[i])")
+            print(buf, INFO_ESCAPES[cs[i]])
+        else
+            print(buf, cs[i])
+        end
+        i += 1
+    end
+    return String(take!(buf))
+end
+
+# An unquoted key or value: up to the next space or `;`
+function read_word(cs, i, perr)
+    i = start = skip_space(cs, i)
+    while !at_end(cs, i) && !isinfospace(cs[i])
+        i += 1
+    end
+    return expand_escapes(view(cs, start:(i - 1)), perr), i
+end
+
+# A quoted string. If `cont`, a `\` after it continues the value with the
+# next line's string. Returns the string, the next index, and whether the
+# value continues.
+function read_string(cs, i, cont, perr)
+    i = skip_space(cs, i)
+    i <= length(cs) && cs[i] == '"' || perr("expected \"")
+    i = start = i + 1
+    escaped = false
+    while i <= length(cs) && (escaped || cs[i] != '"')
+        escaped = !escaped && cs[i] == '\\'
+        i += 1
+    end
+    i <= length(cs) || perr("unexpected end of line in a quoted string")
+    str = expand_escapes(view(cs, start:(i - 1)), perr)
+    i = skip_space(cs, i + 1)
+    i <= length(cs) && cs[i] == '\\' || return str, i, false
+    cont || perr("unexpected \\")
+    i = skip_space(cs, i + 1)
+    at_end(cs, i) || perr("expected end of line after \\")
+    return str, i, true
+end
+
+function parse_info(io::IO, name::AbstractString)
+    root = InfoNode(0)
+    root.block = true
+    stack = [root]
+    last = nothing      # the node that a `{` opens a block of
+    state = :key        # what comes next: :key, :data or :data_cont
+    line = 0
+    perr(msg) = throw(FUKAError("$name:$line: $msg"))
+    for str in eachline(io)
+        line += 1
+        cs = collect(str)
+        i = skip_space(cs, 1)
+        if i <= length(cs) && cs[i] == '#'
+            directive, _ = read_word(cs, i + 1, perr)
+            perr(directive == "include" ? "#include is not supported" : "unknown directive #$directive")
+        end
+        while true
+            i = skip_space(cs, i)
+            if at_end(cs, i)
+                state === :data && (state = :key)
+                break
+            end
+            c = cs[i]
+            if state === :data_cont
+                c == '"' || perr("expected \" after \\ in the previous line")
+                str, i, more = read_string(cs, i, true, perr)
+                last.data *= str
+                state = more ? :data_cont : :key
+            elseif c == '{'
+                last === nothing && perr("unexpected {")
+                last.block = true
+                push!(stack, last)
+                last = nothing
+                state = :key
+                i += 1
+            elseif c == '}'
+                length(stack) > 1 || perr("unmatched }")
+                pop!(stack)
+                last = nothing
+                state = :key
+                i += 1
+            elseif state === :key
+                key, i = c == '"' ? read_string(cs, i, false, perr) : read_word(cs, i, perr)
+                last = InfoNode(line)
+                push!(stack[end].children, key => last)
+                state = :data
+            else    # state === :data
+                if c == '"'
+                    last.data, i, more = read_string(cs, i, true, perr)
+                else
+                    last.data, i = read_word(cs, i, perr)
+                    more = false
+                end
+                state = more ? :data_cont : :key
+            end
+        end
+    end
+    length(stack) == 1 || perr("unmatched {")
+    return info_value(root, name)
+end
+
+function info_value(node::InfoNode, name)
+    if !node.block && isempty(node.children)
+        node.data == "on" && return true
+        node.data == "off" && return false
+        x = tryparse(Float64, node.data)
+        return x === nothing ? node.data : x
+    end
+    isempty(node.data) || throw(FUKAError("$name:$(node.line): a key with both a value and a block is not supported"))
+    keys = first.(node.children)
+    for (n, key) in enumerate(keys)
+        key in view(keys, 1:(n - 1)) &&
+            throw(FUKAError("$name:$(node.children[n][2].line): key $key appears twice in a block"))
+    end
+    return NamedTuple{Tuple(Symbol.(keys))}(Tuple(info_value(child, name) for (_, child) in node.children))
 end
 
 """
