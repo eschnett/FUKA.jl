@@ -30,9 +30,23 @@ specific internal energy, pressure and 3-velocity. Units are G = c = M☉ = 1.
 FUKA.jl works on Linux and macOS. (FUKA does not support Windows: among
 other things, it opens its binary data files in text mode.)
 
+`read_info(info_file)` returns the parameters in the `.info` file as a nested
+`NamedTuple`, e.g. the separation and the stars' masses of a binary:
+
+```julia
+info = read_info("BNS_TOTAL.togashi.30.6.0.0.2.8.q1.0.0.09.info")
+info.binary.distance        # 30.6
+info.binary.ns1.madm        # 1.4
+info.binary.ns1.eosfile     # "togashi.lorene"
+```
+
+Numbers become `Float64`, `on` and `off` become `true` and `false`, other
+values stay strings.
+
 EOS tables which are given in the `.info` file without a directory are looked
 up in `$HOME_KADATH/eos`. If the environment variable `HOME_KADATH` is not set,
 then they are looked up in a copy of the EOS tables that come with FUKA.
+`FUKA.eos_path(info.binary.ns1.eosfile)` returns where FUKA finds the table.
 
 ## FUKA's programs
 
