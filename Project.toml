@@ -1,7 +1,7 @@
 name = "FUKA"
 uuid = "172cc931-1860-4f83-b3c0-d1d5f6d40138"
 authors = ["Erik Schnetter <eschnetter@perimeterinstitute.ca>"]
-version = "0.1.0"
+version = "0.1.1"
 
 [deps]
 FUKA_jll = "5cb347a4-6829-525a-8e6a-debf4a378c8b"
