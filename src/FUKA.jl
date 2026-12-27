@@ -1,7 +1,7 @@
 """
     FUKA
 
-Read initial data computed by [FUKA](https://bitbucket.org/fukaws/fuka)
+Read initial data computed by [FUKA](https://github.com/FUKA-ID/fuka)
 (Frankfurt University/Kadath initial data) and evaluate it at arbitrary
 points. This calls the exporters that the Einstein Toolkit thorn
 KadathImporter uses, through the C interface `libfuka` in `FUKA_jll`.
@@ -96,6 +96,9 @@ Units are those of FUKA: ``G = c = M_\\odot = 1``. The values are those that
 KadathImporter gives the Einstein Toolkit, which however then sets the
 shift to zero. Outside the stars `rho`, `eps` and `press` are zero.
 
+The origin is the centre of mass for a binary, and the centre of a single
+object.
+
 Points inside a black hole (`BH`, `BBH`, `BHNS`) are filled by
 extrapolating with order `interp_order` from radial points at
 `(1 + interpolation_offset) * (1 + j * delta_r_rel)` times the horizon
@@ -137,7 +140,7 @@ and return its contents as a `NamedTuple`, nested as the file is. For
 example, for a binary neutron star
 
 ```julia
-info = read_info("BNS_TOTAL.togashi.30.6.0.0.2.8.q1.0.0.09.info")
+info = read_info("BNS_TOTAL.togashi.30.6.0.0.2.8.q1.r09.info")
 info.binary.distance        # 30.6
 info.binary.ns1.madm        # 1.4
 info.binary.ns1.eosfile     # "togashi.lorene"
@@ -146,7 +149,8 @@ info.fields.lapse           # true
 
 Numbers become `Float64` (also e.g. `res`, as FUKA stores them), `on`
 and `off` become `true` and `false`, and other values stay `String`s. A
-block, even an empty one, becomes a `NamedTuple`.
+block, even an empty one, becomes a `NamedTuple`. All values in the block
+`metadata` stay `String`s, since a git hash can look like a number.
 
 The blocks depend on the type of solution: e.g. `binary` contains `ns1`
 and `ns2` for `BNS`, `bh1` and `bh2` for `BBH`, and `ns1` and `bh2` for
@@ -303,8 +307,9 @@ function parse_info(io::IO, name::AbstractString)
     return info_value(root, name)
 end
 
-function info_value(node::InfoNode, name)
+function info_value(node::InfoNode, name; strings::Bool=false)
     if !node.block && isempty(node.children)
+        strings && return node.data
         node.data == "on" && return true
         node.data == "off" && return false
         x = tryparse(Float64, node.data)
@@ -316,7 +321,8 @@ function info_value(node::InfoNode, name)
         key in view(keys, 1:(n - 1)) &&
             throw(FUKAError("$name:$(node.children[n][2].line): key $key appears twice in a block"))
     end
-    return NamedTuple{Tuple(Symbol.(keys))}(Tuple(info_value(child, name) for (_, child) in node.children))
+    vals = (info_value(child, name; strings=strings || key == "metadata") for (key, child) in node.children)
+    return NamedTuple{Tuple(Symbol.(keys))}(Tuple(vals))
 end
 
 """
@@ -335,8 +341,9 @@ const PROGRAMS = [[["fuka_$(type)_solve", "fuka_$(type)_reader"]
 
 Run the FUKA program `program` (see [`FUKA.PROGRAMS`](@ref)) with the
 command-line arguments `args`, and return its exit code. Its `HOME_KADATH`
-is [`FUKA.home_kadath()`](@ref), and it uses OpenBLAS unless the
-environment variable `LBT_DEFAULT_LIBS` names another BLAS library.
+is [`FUKA.home_kadath()`](@ref). It uses OpenBLAS unless the environment
+variable `LBT_DEFAULT_LIBS` names another BLAS library, and one thread per
+process unless `OMP_NUM_THREADS` is set.
 
 The programs are MPI programs. To run one in parallel, run this through
 the `mpiexec` of the MPI implementation that `FUKA_jll` uses, e.g. MPI.jl's
@@ -346,7 +353,10 @@ function run_program(program::AbstractString, args::AbstractVector{<:AbstractStr
     program in PROGRAMS || throw(ArgumentError("unknown FUKA program: $program"))
     exe = getproperty(FUKA_jll, Symbol(program))()
     lbt = get(ENV, "LBT_DEFAULT_LIBS", OpenBLAS32_jll.libopenblas_path)
-    proc = run(ignorestatus(addenv(`$exe $args`, "HOME_KADATH" => home_kadath(), "LBT_DEFAULT_LIBS" => lbt)))
+    # MUMPS is multi-threaded, and FUKA expects one thread per MPI process
+    omp = get(ENV, "OMP_NUM_THREADS", "1")
+    proc = run(ignorestatus(addenv(`$exe $args`, "HOME_KADATH" => home_kadath(), "LBT_DEFAULT_LIBS" => lbt,
+                                   "OMP_NUM_THREADS" => omp)))
     # Report death by a signal as a shell does
     return proc.termsignal == 0 ? proc.exitcode : 128 + proc.termsignal
 end
