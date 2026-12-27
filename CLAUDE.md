@@ -37,7 +37,8 @@ be next to it.
 (`boost/property_tree/detail/info_parser_read.hpp`) line by line, with
 the same error messages where possible. Every number becomes a `Float64`
 (as FUKA stores them), so a field's type does not depend on how a value
-happens to be written (`35` versus `30.6`).
+happens to be written (`35` versus `30.6`). The block `metadata` is the
+exception: its values stay strings, since a git hash can look like a number.
 
 ## Platforms and versions
 
@@ -52,11 +53,10 @@ happens to be written (`35` versus `30.6`).
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The tests download FUKA's example solutions (BH, BBH, NS, BNS, BHNS) from
-Bitbucket at a pinned commit and check their SHA-256 sums, so they need
-network access. The BNS example's `.info` file is patched in the test
-(`old_initial_data on` → `off`); see the comment there. Use these examples
-for new tests instead of adding data files.
+The tests download FUKA's example solutions (BH, BBH, NS, BNS, BHNS, and an
+old BHNS solution computed by FUKA 2) from GitHub at pinned commits and check
+their SHA-256 sums, so they need network access. Use these examples for new
+tests instead of adding data files.
 
 CI runs on macOS and Linux, aarch64 and x64, with Julia 1 and 1.10.
 
